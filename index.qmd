@@ -1,0 +1,965 @@
+---
+format:
+  revealjs: 
+    theme: [default, styles.scss]
+    width: 1280
+    height: 720
+    include-after-body: 
+      - "all-the-js-code.html"
+pagetitle: "Tidypredict with recipes, turning workflow to SQL, spark, duckdb and beyond"
+echo: true
+code-line-numbers: false
+menu: false
+code-copy: false
+progress: false
+cache: true
+revealjs-plugins:
+  - editable
+filters:
+  - editable
+---
+
+## {.center}
+
+:::: {.r-fit-text .title}
+Stop Horsing Around
+:::
+
+:::: {.r-fit-text .title}
+Ship the Query!
+:::
+
+:::: {.r-fit-text .title}
+using orbital to run predictions in the database
+:::
+
+![](assets/ghost-orange.svg){.absolute width=518.735px height=490.926px left=40.1556px top=342.969px}
+
+![](assets/ghost-purple.svg){.absolute width=386.521px height=392.123px left=444.673px top=335.016px}
+
+![](assets/ghost-yellow.svg){.absolute width=455.918px height=522.163px left=793.619px top=346.42px}
+
+## 
+
+```{r}
+library(tidymodels)
+library(bonsai)
+
+set.seed(1234)
+
+data(penguins, package = "modeldata")
+
+penguins_split <- initial_split(drop_na(penguins, body_mass_g))
+penguins_train <- training(penguins_split)
+penguins_test <- testing(penguins_split)
+
+rec_spec <- recipe(body_mass_g ~ ., data = penguins_train) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_nzv(all_predictors()) |>
+  step_scale(all_numeric_predictors()) |>
+  step_center(all_numeric_predictors()) |>
+  step_corr(all_predictors(), threshold = 0.5)
+
+tree_spec <- decision_tree(tree_depth = 2) |>
+  set_mode("regression") |>
+  set_engine("partykit")
+
+wf_spec <- workflow(rec_spec, tree_spec)
+wf_fit <- fit(wf_spec, penguins_train)
+```
+
+![](assets/ghost-1.svg){.absolute width=523.481px height=621.24px left=807.611px top=67.0039px}
+
+## {.center}
+
+:::: {.r-fit-text}
+You have your final model
+
+:::: fragment
+What now?
+:::
+:::
+
+:::: {.fragment style="text-align: right;"}
+[prediction]{.text-orange .frijole style="font-size: 100px;"}
+:::
+
+## 
+
+:::: {style="height: 125px"}
+:::
+
+```{r}
+predict(wf_fit, penguins_test)
+```
+
+![](assets/ghost-pink.svg){.absolute width=408.447px height=483.684px left=743.034px top=227.054px}
+
+![](assets/ghost-green.svg){.absolute width=454.964px height=369.463px left=871px top=39.8171px}
+
+![](assets/ghost-blue.svg){.absolute width=402.073px height=451.373px left=587.801px top=-18.9649px}
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::: r-fit-text
+[{tidypredict}]{.text-lightpink}
+:::
+
+>  Enables running predictions inside databases
+
+1. Parses model
+2. extract sufficient information
+3. creates R formula that can be translated to SQL
+
+:::
+:::: {.column}
+
+![](logo.png)
+:::
+:::
+
+## 
+
+:::: {style="text-align: center;"}
+{tidypredict} offers support for many types of models
+:::
+
+- Linear Regression - `lm()`
+- Generalized Linear model - `glm()`
+- Random Forest models - `randomForest::randomForest()`
+- Random Forest models, via `ranger` - `ranger::ranger()`
+- MARS models - `earth::earth()`
+- XGBoost models - `xgboost::xgb.Booster.complete()` 
+- Cubist models - `Cubist::cubist()` 
+- Tree models, via `partykit` - `partykit::ctree()` 
+
+## Why this talk? 
+
+:::: {.columns}
+:::: {.column}
+:::: {style="height: 200px"}
+:::
+
+{tidypredict} is limited to 1 equation which makes:
+:::
+:::: {.column}
+:::: {style="height: 150px"}
+:::
+
+:::: {.incremental .highlight-last}
+- pre and post processing very hard
+- for redundant calculations
+- classification probabilities awkward
+:::
+:::
+:::
+
+![](assets/ghost-2.svg){.absolute width=384.423px height=342.291px left=201.086px top=340.638px}
+
+## How does it work? 
+
+:::: {style="height: 150px"}
+:::
+
+:::: fragment
+```md
+Fitted party:
+[1] root
+|   [2] bill_length_mm <= -0.22359
+|   |   [3] sex_male <= -0.92289: 3414.552 (n = 67, err = 8536436.6)
+|   |   [4] sex_male > -0.92289: 3989.205 (n = 44, err = 5141747.2)
+|   [5] bill_length_mm > -0.22359
+|   |   [6] species_Chinstrap <= -0.48558: 4968.182 (n = 99, err = 26352272.7)
+|   |   [7] species_Chinstrap > -0.48558: 3783.152 (n = 46, err = 6315067.9)
+```
+:::
+
+![](assets/ghost-3.svg){.absolute width=472.879px height=453.521px left=884px top=-65px}
+
+## How does it work? 
+
+:::: {style="height: 125px"}
+:::
+
+```r
+if (bill_length_mm <= -0.2235864) {
+  if(sex_male <= -0.92289) {
+    return(3414.552)
+  } else {
+    return(3989.205)
+  }
+} else {
+  if (species_Chinstrap <= -0.48558) {
+    return(4968.182)
+  } else {
+    return(3783.152)
+  }
+}
+```
+
+## How does it work? 
+
+:::: {style="height: 175px"}
+:::
+
+```r
+case_when(
+  sex_male <= -0.9228935 & bill_length_mm <= -0.2235864 ~ 3414.552, 
+  sex_male > -0.9228935 & bill_length_mm <= -0.2235864 ~ 3989.205,
+  species_Chinstrap <= -0.4855824 & bill_length_mm > -0.2235864 ~ 4968.182,
+  species_Chinstrap > -0.4855824 & bill_length_mm > -0.2235864 ~ 3783.152
+)
+```
+
+## How do workflows work? 
+
+:::: {style="height: 100px"}
+:::
+
+:::: fragment
+```r
+rec_spec <- recipe(body_mass_g ~ ., data = penguins_train) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_nzv(all_predictors()) |>
+  step_scale(all_numeric_predictors()) |>
+  step_center(all_numeric_predictors()) |>
+  step_corr(all_predictors(), threshold = 0.5)
+
+tree_spec <- decision_tree(tree_depth = 2) |>
+  set_mode("regression") |>
+  set_engine("partykit")
+
+wf_spec <- workflow(rec_spec, tree_spec)
+```
+:::
+
+![](assets/ghost-4.svg){.absolute width=616.742px height=633.639px left=633.74px top=51.9805px}
+
+##  
+
+:::: {.mono style="font-size: 15px;"}
+:::: {.fragment .tmp-hl-orange fragment-index=1}
+| [species = dplyr::if_else(is.na(species), "unknown", species)]{.fragment .hl-orange fragment-index=13}
+| [island = dplyr::if_else(is.na(island), "unknown", island)]{.fragment .hl-purple fragment-index=13}
+| [sex = dplyr::if_else(is.na(sex), "unknown", sex)]{.fragment .hl-orange fragment-index=13}
+:::
+:::: {.fragment .tmp-hl-orange fragment-index=2}
+| [bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 44.95, bill_length_mm)]{.fragment .hl-orange fragment-index=12}
+| [bill_depth_mm = dplyr::if_else(is.na(bill_depth_mm), 17.3, bill_depth_mm)]{.fragment .hl-purple fragment-index=12}
+| [flipper_length_mm = dplyr::if_else(is.na(flipper_length_mm), 198, flipper_length_mm)]{.fragment .hl-purple fragment-index=12}
+:::
+:::: {.fragment .tmp-hl-orange fragment-index=3}
+| [species_Adelie = as.numeric(species == "Adelie")]{.fragment .hl-purple fragment-index=11}
+| [species_Chinstrap = as.numeric(species == "Chinstrap")]{.fragment .hl-orange fragment-index=11}
+| [species_Gentoo = as.numeric(species == "Gentoo")]{.fragment .hl-purple fragment-index=11}
+| [species_unknown = as.numeric(species == "unknown")]{.fragment .hl-purple fragment-index=11}
+| [island_Biscoe = as.numeric(island == "Biscoe")]{.fragment .hl-purple fragment-index=11}
+| [island_Dream = as.numeric(island == "Dream")]{.fragment .hl-purple fragment-index=11}
+| [island_Torgersen = as.numeric(island == "Torgersen")]{.fragment .hl-purple fragment-index=11}
+| [island_unknown = as.numeric(island == "unknown")]{.fragment .hl-purple fragment-index=11}
+| [sex_female = as.numeric(sex == "female")]{.fragment .hl-purple fragment-index=11}
+| [sex_male = as.numeric(sex == "male")]{.fragment .hl-orange fragment-index=11}
+| [sex_unknown = as.numeric(sex == "unknown")]{.fragment .hl-purple fragment-index=11}
+:::
+:::: {.fragment .tmp-hl-orange fragment-index=4}
+| [bill_length_mm = bill_length_mm / 5.451399]{.fragment .hl-orange fragment-index=10}
+| [bill_depth_mm = bill_depth_mm / 1.98353]{.fragment .hl-purple fragment-index=10}
+| [flipper_length_mm = flipper_length_mm / 14.04647]{.fragment .hl-purple fragment-index=10}
+| [species_Chinstrap = species_Chinstrap / 0.4001953]{.fragment .hl-orange fragment-index=10}
+| [species_Gentoo = species_Gentoo / 0.484043]{.fragment .hl-purple fragment-index=10}
+| [island_Dream = island_Dream / 0.4795927]{.fragment .hl-purple fragment-index=10}
+| [island_Torgersen = island_Torgersen / 0.3562296]{.fragment .hl-purple fragment-index=10}
+| [sex_male = sex_male / 0.5002297]{.fragment .hl-orange fragment-index=10}
+:::
+:::: {.fragment .tmp-hl-orange fragment-index=5}
+| [bill_length_mm = bill_length_mm - 8.04911]{.fragment .hl-orange fragment-index=8}
+| [bill_depth_mm = bill_depth_mm - 8.628085]{.fragment .hl-purple fragment-index=9}
+| [flipper_length_mm = flipper_length_mm - 14.32021]{.fragment .hl-purple fragment-index=9}
+| [species_Chinstrap = species_Chinstrap - 0.4978039]{.fragment .hl-orange fragment-index=8}
+| [species_Gentoo = species_Gentoo - 0.7666532]{.fragment .hl-purple fragment-index=9}
+| [island_Dream = island_Dream - 0.7411888]{.fragment .hl-purple fragment-index=9}
+| [island_Torgersen = island_Torgersen - 0.4166906]{.fragment .hl-purple fragment-index=9}
+| [sex_male = sex_male - 0.9448784]{.fragment .hl-orange fragment-index=8}
+:::
+:::: {.fragment .tmp-hl-orange fragment-index=6}
+.pred = case_when([sex_male]{.fragment .hl-orange fragment-index=7} <= -0.9448784 & [bill_length_mm]{.fragment .hl-orange fragment-index=7} <= -0.2162576 ~ 3425.781, [sex_male]{.fragment .hl-orange fragment-index=7} > -0.9448784 & [bill_length_mm]{.fragment .hl-orange fragment-index=7} <= -0.2162576 ~ 4028.804, [species_Chinstrap]{.fragment .hl-orange fragment-index=7} <= -0.4978039 & [bill_length_mm]{.fragment .hl-orange fragment-index=7} > -0.2162576 ~ 5008.838, [species_Chinstrap]{.fragment .hl-orange fragment-index=7} > -0.4978039 & [bill_length_mm]{.fragment .hl-orange fragment-index=7} > -0.2162576 ~ 3786.702)
+:::
+:::
+
+:::: {.fragment .fade-in-then-out fragment-index=1 .absolute top="0%" right="0%"}
+`step_unknown()`
+:::
+:::: {.fragment .fade-in-then-out fragment-index=2 .absolute top="10%" right="0%"}
+`step_impute_median()`
+:::
+:::: {.fragment .fade-in-then-out fragment-index=3 .absolute top="30%" right="0%"}
+`step_dummy()`
+:::
+:::: {.fragment .fade-in-then-out fragment-index=4 .absolute top="55%" right="0%"}
+`step_scale()`
+:::
+:::: {.fragment .fade-in-then-out fragment-index=5 .absolute top="75%" right="0%"}
+`step_center()`
+:::
+
+## {auto-animate="true"}
+
+:::: {.mono style="font-size: 15px;"}
+[species = dplyr::if_else(is.na(species), "unknown", species)]{.text-lightorange}
+
+[island = dplyr::if_else(is.na(island), "unknown", island)]{.text-grey}
+
+[sex = dplyr::if_else(is.na(sex), "unknown", sex)]{.text-lightorange}
+
+[bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 44.95, bill_length_mm)]{.text-lightorange}
+
+[bill_depth_mm = dplyr::if_else(is.na(bill_depth_mm), 17.3, bill_depth_mm)]{.text-grey}
+
+[flipper_length_mm = dplyr::if_else(is.na(flipper_length_mm), 198, flipper_length_mm)]{.text-grey}
+
+[species_Adelie = as.numeric(species == "Adelie")]{.text-grey}
+
+[species_Chinstrap = as.numeric(species == "Chinstrap")]{.text-lightorange}
+
+[species_Gentoo = as.numeric(species == "Gentoo")]{.text-grey}
+
+[species_unknown = as.numeric(species == "unknown")]{.text-grey}
+
+[island_Biscoe = as.numeric(island == "Biscoe")]{.text-grey}
+
+[island_Dream = as.numeric(island == "Dream")]{.text-grey}
+
+[island_Torgersen = as.numeric(island == "Torgersen")]{.text-grey}
+
+[island_unknown = as.numeric(island == "unknown")]{.text-grey}
+
+[sex_female = as.numeric(sex == "female")]{.text-grey}
+
+[sex_male = as.numeric(sex == "male")]{.text-lightorange}
+
+[sex_unknown = as.numeric(sex == "unknown")]{.text-grey}
+
+[bill_length_mm = bill_length_mm / 5.451399]{.text-lightorange}
+
+[bill_depth_mm = bill_depth_mm / 1.98353]{.text-grey}
+
+[flipper_length_mm = flipper_length_mm / 14.04647]{.text-grey}
+
+[species_Chinstrap = species_Chinstrap / 0.4001953]{.text-lightorange}
+
+[species_Gentoo = species_Gentoo / 0.4840438]{.text-grey}
+
+[island_Dream = island_Dream / 0.4795927]{.text-grey}
+
+[island_Torgersen = island_Torgersen / 0.3562296]{.text-grey}
+
+[sex_male = sex_male / 0.5002297]{.text-lightorange}
+
+[bill_length_mm = bill_length_mm - 8.04911]{.text-lightorange}
+
+[bill_depth_mm = bill_depth_mm - 8.628085]{.text-grey}
+
+[flipper_length_mm = flipper_length_mm - 14.32021]{.text-grey}
+
+[species_Chinstrap = species_Chinstrap - 0.4978039]{.text-lightorange}
+
+[species_Gentoo = species_Gentoo - 0.7666532]{.text-grey}
+
+[island_Dream = island_Dream - 0.7411888]{.text-grey}
+
+[island_Torgersen = island_Torgersen - 0.4166906]{.text-grey}
+
+[sex_male = sex_male - 0.9448784]{.text-lightorange}
+
+[.pred = case_when(sex_male <= -0.9448784 & bill_length_mm <= -0.2162576 ~ 3425.781, sex_male > -0.9448784 & bill_length_mm <= -0.2162576 ~ 4028.804, species_Chinstrap <= -0.4978039 & bill_length_mm > -0.2162576 ~ 5008.838, species_Chinstrap > -0.4978039 & bill_length_mm > -0.2162576 ~ 3786.702)]{.text-lightorange}
+:::
+
+## {auto-animate="true"}
+
+:::: {.mono .margin style="font-size: 24px;"}
+[species = dplyr::if_else(is.na(species), "unknown", species)]{.text-lightorange}  
+
+[sex = dplyr::if_else(is.na(sex), "unknown", sex)]{.text-lightorange}  
+
+[bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 44.95, bill_length_mm)]{.text-lightorange}  
+
+[species_Chinstrap = as.numeric(species == "Chinstrap")]{.text-lightorange}  
+
+[sex_male = as.numeric(sex == "male")]{.text-lightorange}  
+
+[bill_length_mm = bill_length_mm / 5.451399]{.text-lightorange}  
+
+[species_Chinstrap = species_Chinstrap / 0.4001953]{.text-lightorange}  
+
+[sex_male = sex_male / 0.5002297]{.text-lightorange}  
+
+[bill_length_mm = bill_length_mm - 8.04911]{.text-lightorange}  
+
+[species_Chinstrap = species_Chinstrap - 0.4978039]{.text-lightorange}  
+
+[sex_male = sex_male - 0.9448784]{.text-lightorange}  
+
+[.pred = case_when(sex_male <= -0.9448784 & bill_length_mm <= -0.2162576 ~ 3425.781, sex_male > -0.9448784 & bill_length_mm <= -0.2162576 ~ 4028.804, species_Chinstrap <= -0.4978039 & bill_length_mm > -0.2162576 ~ 5008.838, species_Chinstrap > -0.4978039 & bill_length_mm > -0.2162576 ~ 3786.702)]{.text-lightorange}
+:::
+
+## using orbital 
+
+use main function `orbital()` on fitted workflow
+
+```{r}
+library(orbital)
+
+orbital_obj <- orbital(wf_fit)
+orbital_obj
+```
+
+:::: fragment
+
+```md
+── orbital Object ────────────────────────────────────────────────────────────────────────────────
+• species = dplyr::if_else(is.na(species), "unknown", species)
+• sex = dplyr::if_else(is.na(sex), "unknown", sex)
+• bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 44.5, bill_length_mm)
+• species_Chinstrap = as.numeric(species == "Chinstrap")
+• sex_male = as.numeric(sex == "male")
+• bill_length_mm = bill_length_mm / 5.478623
+• species_Chinstrap = species_Chinstrap / 0.4001953
+• sex_male = sex_male / 0.5002297
+• bill_length_mm = bill_length_mm - 8.012036
+• species_Chinstrap = species_Chinstrap - 0.4978039
+• sex_male = sex_male - 0.9448784
+• .pred = dplyr::case_when(sex_male <= -1.021717 & bill_length_mm <= -0.2174746 ~ 3394.141, 
+sex_male > -1.021717 & bill_length_mm <= -0.2174746 ~ 3985.096, species_Chinstrap <= -0.4917015 & 
+bill_length_mm > -0.2174746 ~ 4980.376, species_Chinstrap > -0.4917015 & bill_length_mm > 
+-0.2174746 ~ 3757.979)
+──────────────────────────────────────────────────────────────────────────────────────────────────
+12 equations in total.
+```
+:::
+
+## Redundancies in single expression 
+
+```md
+.pred = dplyr::case_when(
+  as.numeric(dplyr::if_else(is.na(sex), "unknown", sex) == "male") /
+    0.5008418 -
+    1.021717 <=
+    -1.021717 &
+    dplyr::if_else(is.na(bill_length_mm), 43.3, bill_length_mm) /
+      5.537645 -
+      7.892217 <=
+      -0.2174746 ~
+    3394.141,
+  as.numeric(dplyr::if_else(is.na(sex), "unknown", sex) == "male") /
+    0.5008418 -
+    1.021717 >
+    -1.021717 &
+    dplyr::if_else(is.na(bill_length_mm), 43.3, bill_length_mm) /
+      5.537645 -
+      7.892217 <=
+      -0.2174746 ~
+    3985.096,
+  as.numeric(
+    dplyr::if_else(is.na(species), "unknown", species) == "Chinstrap"
+  ) / 0.3972177 -
+    0.4917015 <=
+    -0.4917015 &
+    dplyr::if_else(is.na(bill_length_mm), 43.3, bill_length_mm) /
+      5.537645 -
+      7.892217 >
+      -0.2174746 ~
+    4980.376,
+  as.numeric(
+    dplyr::if_else(is.na(species), "unknown", species) == "Chinstrap"
+  ) /
+    0.3972177 -
+    0.4917015 >
+    -0.4917015 &
+    dplyr::if_else(is.na(bill_length_mm), 43.3, bill_length_mm) /
+      5.537645 -
+      7.892217 >
+      -0.2174746 ~
+    3757.979
+)
+```
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Prediction
+
+![](assets/ghost-pink.svg){.absolute width=406.599px height=465.048px left=-98.4746px top=-32.5293px}
+
+:::
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Code Generation
+
+![](assets/ghost-blue.svg){.absolute width=406.428px height=464.929px left=622.179px top=-56.1751px}
+
+:::
+:::
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Prediction
+
+![](assets/ghost-pink.svg){.absolute width=406.599px height=465.048px left=-98.4746px top=-32.5293px}
+
+
+:::
+:::: {.column}
+
+:::: {style="height: 100px"}
+:::
+
+:::: fragment
+```{r}
+predict(orbital_obj, penguins_test)
+```
+:::
+
+:::
+:::
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::: {style="height: 100px"}
+:::
+
+```{r}
+predict(wf_fit, penguins_test)
+```
+
+:::
+:::: {.column}
+
+:::: {style="height: 100px"}
+:::
+
+```{r}
+predict(orbital_obj, penguins_test)
+```
+
+:::
+:::
+
+## predicting with tibble {auto-animate="true"}
+
+![](assets/ghost-pink.svg){.absolute width=505.914px height=519.967px left=10.3502px top=357.996px}
+
+```{r}
+#| output-location: column
+new_penguins <- penguins_test
+
+predict(orbital_obj, new_penguins)
+```
+
+## predicting with SQL {auto-animate="true"}
+
+![](assets/ghost-pink.svg){.absolute width=505.914px height=519.967px left=10.3502px top=357.996px}
+
+```{r}
+#| output-location: column
+library(dbplyr)
+library(RSQLite)
+library(DBI)
+
+con <- dbConnect(SQLite(), path = ":memory:")
+new_penguins <- copy_to(con, penguins_test)
+
+predict(orbital_obj, new_penguins)
+```
+
+## predicting with spark {auto-animate="true"}
+
+![](assets/ghost-pink.svg){.absolute width=505.914px height=519.967px left=10.3502px top=357.996px}
+
+```{r}
+#| output-location: column
+library(sparklyr)
+
+con <- spark_connect(master = "local")
+new_penguins <- copy_to(con, penguins_test)
+
+predict(orbital_obj, new_penguins)
+```
+
+## predicting with duckdb {auto-animate="true"}
+
+![](assets/ghost-pink.svg){.absolute width=505.914px height=519.967px left=10.3502px top=357.996px}
+
+```{r}
+#| output-location: column
+library(duckdb)
+
+con <- dbConnect(duckdb(dbdir = ":memory:"))
+new_penguins <- copy_to(con, penguins_test)
+
+predict(orbital_obj, new_penguins)
+```
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Prediction
+
+![](assets/ghost-yellow.svg){.absolute width=404px height=471.833px left=-73.6732px top=-73.6654px}
+
+:::
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Code Generation
+
+![](assets/ghost-orange.svg){.absolute width=406.164px height=494.518px left=611.245px top=-75.3375px}
+
+:::
+:::
+
+## 
+
+:::: {.columns}
+:::: {.column}
+
+:::
+:::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+### Code Generation
+
+![](assets/ghost-orange.svg){.absolute width=406.164px height=494.518px left=611.245px top=-75.3375px}
+
+:::
+:::
+
+## Exporting SQL 
+
+```{r}
+#| output-location: fragment
+con <- dbConnect(SQLite(), path = ":memory:")
+orbital_sql(orbital_obj, con)
+```
+## Why use this package? 
+
+:::: fragment
+
+### Cons
+
+- not all models and recipes are supported
+- don't get any input checking
+
+:::
+
+:::: fragment
+
+### Pros
+
+- way smaller or no docker containers needed
+- predictions in databases
+- code generation
+- sometimes insane speed
+
+:::
+
+:::: footer
+<https://orbital.tidymodels.org/articles/pros-cons.html>
+:::
+
+![](assets/ghost-5.svg){.absolute width=735.35px height=755.663px left=688.451px top=-30.72px}
+
+## Predictions with data bases
+
+This generated SQL can be put directly into a database, letting us "deploy" a model directly.
+
+We will see this later
+
+## Why should I care to do this?
+
+::: {.columns}
+::: {.column}
+
+### Ease of use
+
+::: fragment
+
+- much simpler deployment method
+- possible way to avoid IT
+
+:::
+
+:::
+::: {.column}
+
+### Speed
+
+::: fragment
+
+- 2 hour model now runs in 24 seconds,
+- millions of predictions per second,
+- 100s of millions of observations
+
+:::
+
+:::
+:::
+
+## News since first release!
+
+![](assets/ghost-6.svg){.absolute width=665.037px height=648.718px left=596.848px top=41.7044px}
+
+## classification support
+
+The original announcement of orbital only worked with regression. We now support more models with classifation
+
+![](assets/ghost-7.svg){.absolute width=979.062px height=567.576px left=139.724px top=120.432px}
+
+## Classification example
+
+```{r}
+rec_spec <- recipe(species ~ sex + bill_length_mm + bill_depth_mm, data = penguins) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_impute_mean(all_numeric_predictors()) |>
+  step_zv(all_predictors())
+
+lr_spec <- boost_tree() |>
+  set_mode("classification") |>
+  set_engine("xgboost")
+
+wf_spec <- workflow(rec_spec, lr_spec)
+wf_fit <- fit(wf_spec, data = penguins)
+```
+
+## Classification example
+
+```{r}
+orbital_obj <- orbital(wf_fit)
+orbital_obj
+```
+
+```md
+── orbital Object ──────────────────────────────────────────────────────────────────────────────────────────────────
+• sex = dplyr::if_else(is.na(sex), "unknown", sex)
+• sex_male = as.numeric(sex == "male")
+• sex_unknown = as.numeric(sex == "unknown")
+• bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 43.92193, bill_length_mm)
+• bill_depth_mm = dplyr::if_else(is.na(bill_depth_mm), 17.15117, bill_depth_mm)
+• sex_male = dplyr::if_else(is.na(sex_male), 0.4883721, sex_male)
+• sex_unknown = dplyr::if_else(is.na(sex_unknown), 0.03197674, sex_unknown)
+• Adelie = 0 + dplyr::case_when((bill_depth_mm < 15.1 | is.na(bill_depth_mm)) & (bill_length_mm < 42.35 | is. ...
+• Chinstrap = 0 + dplyr::case_when((bill_length_mm < 42.35 | is.na(bill_length_mm)) & (bill_length_mm < 45.15 ...
+• Gentoo = 0 + dplyr::case_when((bill_length_mm < 39.3 | is.na(bill_length_mm)) & (bill_depth_mm < 16.45 | is ...
+• .pred_class = dplyr::case_when(Adelie > Chinstrap & Adelie > Gentoo ~ "Adelie", Chinstrap > Adelie & Chinst ...
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+11 equations in total.
+```
+
+## Classification example
+
+```{r}
+orbital_obj_prob <- orbital(wf_fit, type = c("class", "prob"))
+orbital_obj_prob
+```
+
+```md
+── orbital Object ──────────────────────────────────────────────────────────────────────────────────────────────────
+• sex = dplyr::if_else(is.na(sex), "unknown", sex)
+• sex_male = as.numeric(sex == "male")
+• sex_unknown = as.numeric(sex == "unknown")
+• bill_length_mm = dplyr::if_else(is.na(bill_length_mm), 43.92193, bill_length_mm)
+• bill_depth_mm = dplyr::if_else(is.na(bill_depth_mm), 17.15117, bill_depth_mm)
+• sex_male = dplyr::if_else(is.na(sex_male), 0.4883721, sex_male)
+• sex_unknown = dplyr::if_else(is.na(sex_unknown), 0.03197674, sex_unknown)
+• Adelie = 0 + dplyr::case_when((bill_depth_mm < 15.1 | is.na(bill_depth_mm)) & (bill_length_mm < 42.35 | is. ...
+• Chinstrap = 0 + dplyr::case_when((bill_length_mm < 42.35 | is.na(bill_length_mm)) & (bill_length_mm < 45.15 ...
+• Gentoo = 0 + dplyr::case_when((bill_length_mm < 39.3 | is.na(bill_length_mm)) & (bill_depth_mm < 16.45 | is ...
+• .pred_class = dplyr::case_when(Adelie > Chinstrap & Adelie > Gentoo ~ "Adelie", Chinstrap > Adelie & Chinst ...
+• norm = exp(Adelie) + exp(Chinstrap) + exp(Gentoo)
+• .pred_Adelie = exp(Adelie) / norm
+• .pred_Chinstrap = exp(Chinstrap) / norm
+• .pred_Gentoo = exp(Gentoo) / norm
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+15 equations in total.
+```
+
+## Augment support
+
+```{r}
+augment(orbital_obj, penguins)
+```
+
+## Augment support
+
+```{r}
+con <- dbConnect(SQLite(), path = ":memory:")
+new_penguins <- copy_to(con, penguins_test)
+augment(orbital_obj, new_penguins)
+```
+
+## Python support
+
+```py
+# Create a SciKit Learn Pipeline and Train it
+pipeline = Pipeline([
+    (
+        "preprocess",
+        ColumnTransformer(
+            [("scaler", StandardScaler(with_std=False), COLUMNS)],
+            remainder="passthrough",
+        ),
+    ),
+    ("linear_regression", LinearRegression()),   
+])
+pipeline.fit(X_train, y_train)
+
+# Convert it to an Orbital Pipeline
+orbital_pipeline = orbital.parse_pipeline(
+    pipeline,
+    features={
+        "sepal_length": orbital.types.DoubleColumnType(),
+        "sepal_width": orbital.types.DoubleColumnType(),
+        "petal_length": orbital.types.DoubleColumnType(),
+        "petal_width": orbital.types.DoubleColumnType(),
+    },
+)
+```
+
+## Python support
+
+```py
+
+# Generate SQL
+sql = orbital.export_sql("DATA_TABLE", orbital_pipeline, dialect="duckdb")
+```
+
+```md
+>>> print(sql)
+SELECT ("t0"."sepal_length" - 5.809166666666666) * -0.11633479416518255 + 0.9916666666666668 +  
+       ("t0"."sepal_width" - 3.0616666666666665) * -0.05977785171980231 + 
+       ("t0"."petal_length" - 3.7266666666666666) * 0.25491374699772246 + 
+       ("t0"."petal_width" - 1.1833333333333333) * 0.5475959809777828 
+AS "variable" FROM "DATA_TABLE" AS "t0"
+
+```
+
+## tailor support - dev
+
+Tailor is the new post-processing package for tidymodels
+
+The developmental version of orbital now works with tailor and most of its methods
+
+::: footer
+<https://tailor.tidymodels.org/>
+:::
+
+![](assets/ghost-pink.svg){.absolute width=518.735px height=490.926px left=40.1556px top=342.969px}
+
+![](assets/ghost-green.svg){.absolute width=386.521px height=392.123px left=444.673px top=335.016px}
+
+![](assets/ghost-blue.svg){.absolute width=455.918px height=522.163px left=793.619px top=346.42px}
+
+
+## Tree splitting - dev
+
+This is work in progress
+
+```r
+.pred = dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.5555556,
+                         Petal.Length >= 2.45 ~ 0.5769231
+) +
+dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.4346052,
+                         Petal.Length >= 2.45 ~ 0.4489912
+) +
+dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.3736209,
+                         Petal.Length >= 2.45 ~ 0.3875872
+)
+```
+
+![](assets/ghost-4.svg){.absolute width=540.135px height=564.617px left=767.004px top=54.6034px}
+
+## Tree splitting - dev
+
+Can let databases take advane of parallelism for further speed increases
+
+```r
+tree_1 = dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.5555556,
+                         Petal.Length >= 2.45 ~ 0.5769231
+),
+tree_2 = dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.4346052,
+                         Petal.Length >= 2.45 ~ 0.4489912
+),
+tree_3 = dplyr::case_when(
+  (Petal.Length < 2.45 | is.na(Petal.Length)) ~ -0.3736209,
+                         Petal.Length >= 2.45 ~ 0.3875872
+),
+.pred = tree_1 + tree_2 + tree_3
+```
+
+![](assets/ghost-4.svg){.absolute width=540.135px height=564.617px left=767.004px top=54.6034px}
+
+
+# Demo Time
+
+## 
+
+::: {.columns}
+::: {.column}
+
+:::: {style="height: 300px"}
+:::
+
+:::: {.frijole style="font-size: 100px;"}
+### Thank you!
+:::
+
+:::
+::: {.column}
+
+:::: {style="height: 150px"}
+:::
+
+- [Deploying Scikit-learn models for in-database scoring with Snowflake](https://posit.co/blog/snowflake-orbital-scikit-learn-models/)
+- [Running tidymodel prediction workflows inside databases with orbital and Snowflake](https://posit.co/blog/running-tidymodel-prediction-workflows-inside-databases/)
+- [Deploy R or Python models to production in Databricks using Orbital](https://posit.co/blog/databricks-orbital-r-python-model-deployment/)
+
+:::
+:::
